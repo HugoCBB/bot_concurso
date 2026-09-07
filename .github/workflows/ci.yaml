@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: concursos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d concursos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/concursos
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/concursos
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync dependencies
+        working-directory: ./app
+        run: uv sync --all-groups
+
+      - name: Run migrations
+        working-directory: ./app
+        run: uv run alembic upgrade head
+
+      - name: Check migration downgrade path
+        working-directory: ./app
+        run: |
+          uv run alembic downgrade 0001_initial
+          uv run alembic upgrade head
+
+      - name: Run tests
+        working-directory: ./app
+        run: uv run pytest -q

@@ -1,10 +1,10 @@
-name: Scraping contests
+name: Descoberta multi-fonte (manual)
 
+# O cron foi removido de proposito: o agendamento tem um dono unico, o worker arq
+# (modules/workers/worker_settings.py). Dois agendadores escrevendo no mesmo banco
+# sem lock compartilhado duplicavam requisicoes contra a fonte.
 on:
-  schedule:
-    - cron: '0 8 * * *'
   workflow_dispatch:
-
 
 jobs:
   fetch:
@@ -12,26 +12,21 @@ jobs:
     environment: Production
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Setup python
-        uses: actions/setup-python@v4
-        with:
-            python-version: '3.14'
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
 
-      - name: Install dependencies
-        run: pip3 install -r app/requirements.txt
-
-      - name: Install Playwright and Firefox
-        run: |
-            playwright install firefox
-            playwright install-deps firefox
+      - name: Sync dependencies
+        working-directory: ./app
+        run: uv sync --frozen --no-dev
 
       - name: Run migrations
         working-directory: ./app
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: alembic upgrade head
+          ALEMBIC_REQUIRE_EXPLICIT_URL: "true"
+        run: uv run alembic upgrade head
 
       - name: Run scraper
         working-directory: ./app
@@ -42,4 +37,8 @@ jobs:
           S3_REGION: ${{ secrets.S3_REGION }}
           S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
           S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
-        run: python -m modules.workers.run_job
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          INLABS_EMAIL: ${{ secrets.INLABS_EMAIL }}
+          INLABS_PASSWORD: ${{ secrets.INLABS_PASSWORD }}
+          ENVIRONMENT: production
+        run: uv run python -m modules.workers.run_discovery_job
