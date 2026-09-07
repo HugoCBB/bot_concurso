@@ -53,6 +53,8 @@ PAUSA_ENTRE_SECOES = 2.0
 
 BACKOFF_LOGIN = (15, 30, 60)
 
+MAX_RECUOS = 3
+
 ATRIBUTOS = {
     "artType": "artType",
     "pubDate": "pubDate",
@@ -97,19 +99,38 @@ class DouInlabsAdapter:
 
         `dias` permite recuperar dias uteis anteriores quando uma execucao falha.
         Cada dia sao ~100 MB por secao, entao o padrao e 1.
+
+        Se o pacote do dia alvo vier vazio, recua para o dia util anterior. Um
+        pacote vazio nao significa erro: pode ser feriado nacional (o calendario
+        de dias uteis nao os conhece), pode ser que a edicao do dia ainda nao
+        tenha sido publicada, ou o relogio do processo pode estar num fuso
+        adiantado em relacao a Brasilia e pedir o pacote de amanha.
         """
         alvo = ultimo_dia_util(dia or date.today())
-        dias_uteis = dias_uteis_ate(alvo, self.dias)
 
         encontrados: List[RawContest] = []
         vistos = set()
+        tentativas = 0
 
-        for d in dias_uteis:
-            for raw in await self._coletar_dia(d):
-                if raw.external_id in vistos:
-                    continue
-                vistos.add(raw.external_id)
-                encontrados.append(raw)
+        while len(encontrados) == 0 and tentativas < MAX_RECUOS:
+            for d in dias_uteis_ate(alvo, self.dias):
+                for raw in await self._coletar_dia(d):
+                    if raw.external_id in vistos:
+                        continue
+                    vistos.add(raw.external_id)
+                    encontrados.append(raw)
+
+            if encontrados:
+                break
+
+            tentativas += 1
+            anterior = ultimo_dia_util(alvo - timedelta(days=1))
+            logger.info(
+                "INLABS: pacote de %s vazio (feriado, edicao nao publicada ou fuso "
+                "adiantado). Tentando %s.",
+                alvo, anterior,
+            )
+            alvo = anterior
 
         return encontrados
 
@@ -167,10 +188,7 @@ class DouInlabsAdapter:
         )
 
         if total == 0:
-            logger.error(
-                "INLABS %s devolveu zero materias num dia util. Rode "
-                "verificar_formato() para conferir se o XML mudou de estrutura.", dia,
-            )
+            logger.warning("INLABS %s: pacote vazio.", dia)
 
         return encontrados
 

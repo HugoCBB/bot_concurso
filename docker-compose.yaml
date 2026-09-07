@@ -3,6 +3,11 @@ services:
     image: redis:alpine
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   postgres:
     image: postgres:16-alpine
@@ -25,6 +30,7 @@ services:
     env_file: ./app/.env
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/concursos
+      ALEMBIC_REQUIRE_EXPLICIT_URL: "true"
     command: alembic upgrade head
     depends_on:
       postgres:
@@ -37,6 +43,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/concursos
+      CORS_URL: http://localhost:3000
+      TZ: America/Sao_Paulo
     ports:
       - "8000:8000"
     depends_on:
@@ -53,7 +61,37 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/concursos
+      TZ: America/Sao_Paulo
     command: arq modules.workers.worker_settings.WorkerSettings
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build: ./frontend
+    environment:
+      # Nome do servico, nao localhost: quem chama e o servidor Next dentro da rede do compose.
+      API_URL: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+  # Servico sob demanda: nao sobe com `docker compose up`, so com
+  # `docker compose run --rm scraper` (que e o que `make scrape` faz).
+  scraper:
+    build: ./app
+    profiles: ["manual"]
+    env_file: ./app/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/concursos
+      TZ: America/Sao_Paulo
+    command: python -m modules.workers.run_discovery_job
     depends_on:
       postgres:
         condition: service_healthy

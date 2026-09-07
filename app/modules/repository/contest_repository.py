@@ -186,6 +186,9 @@ async def buscar_contests(
     Antes a API lia a lista inteira do Redis e fatiava em memoria com
     fastapi_pagination.paginate(): pedir a pagina 1 transferia e desserializava
     todos os concursos a cada requisicao, e nao havia como filtrar.
+
+    A busca textual passa os dois lados por `unaccent`: sem isso, procurar
+    "policia" nao encontra "Polícia" e o usuario conclui que a base esta vazia.
     """
     filtros = []
 
@@ -200,12 +203,12 @@ async def buscar_contests(
     if nivel:
         filtros.append(Contest.nivel.ilike(f"%{nivel}%"))
     if q:
-        termo = f"%{q}%"
+        termo = func.unaccent(f"%{q}%")
         filtros.append(
             or_(
-                Contest.orgao.ilike(termo),
-                Contest.cargo.ilike(termo),
-                Contest.info.ilike(termo),
+                func.unaccent(Contest.orgao).ilike(termo),
+                func.unaccent(Contest.cargo).ilike(termo),
+                func.unaccent(Contest.info).ilike(termo),
             )
         )
 

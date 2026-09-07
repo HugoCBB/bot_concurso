@@ -1,197 +1,226 @@
 # Bot de Concurso
 
-Um sistema moderno e inteligente para buscar, acompanhar e organizar editais de concursos públicos.
+Coleta automatizada de concursos públicos brasileiros a partir de **fontes oficiais**, com API e interface web.
 
-![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python_3.14-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)
-![Playwright](https://img.shields.io/badge/Playwright-2EAD33?style=for-the-badge&logo=playwright&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js_16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-DC382D?style=for-the-badge&logo=redis&logoColor=white)
-![Amazon S3](https://img.shields.io/badge/Amazon_S3-569A31?style=for-the-badge&logo=amazons3&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)
-![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-2088FF?style=for-the-badge&logo=github-actions&logoColor=white)
 
-## Sobre o Projeto
+---
 
-O **Bot de Concurso** foi desenvolvido para simplificar a vida de quem estuda para concursos públicos. O sistema realiza a coleta automatizada (scraping) de dados de portais de concursos, padroniza as informações, baixa os PDFs dos editais e os disponibiliza através de uma API rápida.
+## Começando
 
-O **PostgreSQL** é a fonte de verdade (histórico e deduplicação), o **Redis** funciona como cache quente para a API, e o **S3** guarda os PDFs dos editais.
+Precisa de **Docker** e **Make**.
 
-## Principais Funcionalidades
+```bash
+cp app/.env.example app/.env    # preencha o que for usar (veja Configuração)
+make up                         # sobe banco, cache, migrações, API, worker e frontend
+make scrape                     # coleta as três fontes agora
+```
 
-- **Extração Automatizada (Scraping):** Coleta de editais ativos, capturando órgão, cargo, nível, data limite e link.
-- **Pipeline Paralelo:** Arquitetura producer/consumer com `asyncio.Queue` — um pool de workers processa vários concursos ao mesmo tempo, com semáforo limitando as páginas simultâneas do navegador.
-- **Isolamento de Falhas:** Um concurso que falha (página inacessível, PDF quebrado) é registrado e ignorado — nunca derruba o job inteiro.
-- **Persistência Idempotente:** Cada concurso tem um `fingerprint` (hash de órgão + link + data). O `UPSERT` por fingerprint evita duplicatas, então rodar o scraping várias vezes é seguro.
-- **Salvamento Incremental:** Cada concurso é gravado no Postgres assim que é processado — um crash no meio do job não perde o que já foi feito.
-- **Limpeza de Armazenamento:** No início de cada job, concursos com data limite vencida são removidos do banco **e** seus PDFs são apagados do S3, mantendo o storage sob controle.
-- **Download e Armazenamento de Editais (PDFs):** Para cada concurso, o sistema coleta os links dos PDFs, baixa (com retry/backoff) e faz upload para o S3.
-- **Cache com Redis:** A API lê do cache Redis; em cache frio, busca no Postgres e reaquece o cache.
-- **Agendamento (Worker arq):** Um worker `arq` executa o scraping via cron (a cada 6h) e aceita disparos sob demanda pela API.
-- **Scraping Agendado (GitHub Actions):** Alternativa/adicional ao worker, roda o scraping em um cron diário.
+| | |
+| --- | --- |
+| Interface | http://localhost:3000 |
+| API (Swagger) | http://localhost:8000/docs |
 
-## Estrutura e Arquitetura
+`make help` lista os demais comandos.
+
+---
+
+## As fontes
+
+A escolha das fontes é a decisão central do projeto: **agregador é cópia derivada**, e o teto de qualidade dele vira o seu. Por isso a coleta sobe na cadeia até a origem.
+
+| Fonte | O que traz | Como é acessada |
+| --- | --- | --- |
+| **DOU** (Imprensa Nacional) | Concursos federais, texto integral | [INLABS](https://inlabs.in.gov.br), o canal oficial de dados abertos em XML — exige cadastro gratuito |
+| **Querido Diário** | Concursos municipais, texto já extraído | [API pública](https://api.queridodiario.org.br) da Open Knowledge Brasil, CC-BY |
+| **PCI Concursos** | Listagem com cargo, nível e prazo estruturados | HTML da listagem pública, permitida pelo `robots.txt` |
+
+### O que este projeto não faz
+
+- **Não contorna proteção de acesso.** O PCI passou a servir os PDFs de edital atrás de Cloudflare Turnstile e o `robots.txt` deles proíbe `/*.pdf` — então os documentos vêm da origem oficial, não de lá.
+- **Não raspa o site do DOU.** O `in.gov.br/robots.txt` é `Disallow: /` e o WAF derruba qualquer User-Agent que se identifique como robô. O acesso é pelo INLABS, que existe justamente para consumo automatizado.
+- **Não inventa dado.** Fonte que não informa cargo, nível ou prazo deixa o campo vazio, e a interface diz *"não informado na fonte"*. Deduzir por heurística produziria dado errado com aparência de dado bom — e num domínio onde uma data equivocada custa um concurso ao usuário, isso é pior que campo vazio.
+
+---
+
+## Arquitetura
 
 ```text
-bot_concurso/
-├── app/                          # Backend (Python / FastAPI)
-│   ├── server/
-│   │   └── main.py               # Ponto de entrada da API (uvicorn server.main:app)
-│   ├── infra/                    # Comunicação com serviços externos
-│   │   ├── db.py                 # Engine/sessão async do Postgres (SQLAlchemy)
-│   │   ├── redis_client.py       # Cache dos concursos
-│   │   ├── s3_client.py          # Upload/remoção de PDFs no S3
-│   │   └── arq_client.py         # Conexão/fila do worker arq
+┌─ Fontes ────────────┐   ┌─ Coleta ─────────────┐   ┌─ Dados ──────────┐
+│  DOU (XML/INLABS)   │   │  SourceAdapter       │   │  Postgres        │
+│  Querido Diário     │──▶│  ├─ discover()       │──▶│  contests        │
+│  PCI (HTML)         │   │  └─ fetch_full_text()│   │  editais         │
+└─────────────────────┘   │                      │   │  scrape_runs     │
+                          │  worker arq (cron)   │   │                  │
+                          └──────────────────────┘   │  Redis (cache)   │
+                                                     │  S3 (documentos) │
+                                                     └────────┬─────────┘
+                                                              │
+                          ┌───────────────────────────────────┴──────────┐
+                          │  API FastAPI  ──▶  Frontend Next.js          │
+                          └──────────────────────────────────────────────┘
+```
+
+Adicionar uma fonte é **uma classe + uma fixture**: implemente `SourceAdapter` em `app/modules/sources/`, registre com `@register`, e o pipeline não muda.
+
+### Estrutura
+
+```text
+bot-concurso/
+├── app/                          # Backend (Python 3.14 / FastAPI)
 │   ├── modules/
-│   │   ├── config/               # Configurações e variáveis de ambiente
-│   │   ├── models/               # Modelos ORM (Contest, Edital)
-│   │   ├── repository/           # Camada de acesso a dados (upsert, cleanup, leitura)
-│   │   ├── scraping/             # Extração + transformação + download de PDFs
-│   │   └── workers/              # Pipeline (run_scraping), CLI e WorkerSettings do arq
-│   ├── routes/                   # Rotas da API
-│   ├── migrations/               # Migrações Alembic
-│   └── alembic.ini
+│   │   ├── sources/              # Um adapter por fonte + classificação
+│   │   ├── workers/              # Job de descoberta, worker arq, CLIs
+│   │   ├── repository/           # Acesso a dados (nada aqui apaga histórico)
+│   │   ├── schemas/              # Contratos da API (viram o OpenAPI)
+│   │   ├── models/               # ORM
+│   │   ├── documents.py          # Download paralelo de PDF para o S3
+│   │   └── observability.py      # Sentry + série histórica de execuções
+│   ├── routes/  server/  infra/  migrations/  tests/
 │
-├── .github/workflows/            # Scraping agendado (CI)
-├── docker-compose.yaml           # postgres, redis, migrate, api, worker
-├── Makefile                      # Comandos facilitadores
-└── README.md
+├── frontend/                     # Next.js 16 (App Router, React 19, Tailwind 4)
+│   ├── app/                      # Rotas
+│   └── modules/                  # Um módulo por domínio, cada um com sua API
+│       ├── shared/api/           # Cliente HTTP e tipos espelhados do OpenAPI
+│       ├── concursos/            # api.ts · formatters.ts · components/
+│       └── resumo/
+│
+├── docs/                         # Arquitetura, auditoria e roadmap
+└── docker-compose.yaml
 ```
 
-### Fluxo de um Job de Scraping
+---
 
-```
-limpeza de vencidos (DB + S3)  ->  scraping da lista  ->  processa cada concurso
-        (cleanup_expired)             (producer)          (workers, em paralelo)
-                                                                    |
-                                              baixa PDFs -> S3  +  UPSERT incremental (Postgres)
-                                                                    |
-                                                        refresh do cache Redis (no fim)
-```
-
-## Como Executar (Docker — recomendado)
-
-O jeito mais simples de subir tudo (Postgres, Redis, migrações, API e worker):
-
-### Pré-requisitos
-- **Docker** e **Docker Compose**
-- **Make** (opcional, mas os comandos abaixo o usam)
-
-### Passo 1: Variáveis de ambiente
-```bash
-cd app && cp .env.example .env    # preencha as credenciais S3 (Postgres/Redis já apontam para o compose)
-```
-
-### Passo 2: Subir a stack
-```bash
-make up        # docker compose up -d --build
-```
-Isso sobe, na ordem: **postgres** → **migrate** (`alembic upgrade head`, roda uma vez) → **api** + **worker**.
-
-### Passo 3: Rodar um scraping
-```bash
-make refresh        # enfileira um job no worker (via API POST /api/contests/refresh)
-# ou:
-make run-scraping   # roda o pipeline uma vez, direto (sem fila)
-make logs-worker    # acompanhar os logs do worker
-```
-
-A API fica em `http://localhost:8000` e a documentação (Swagger) em `http://localhost:8000/docs`.
-
-### Comandos do Makefile
+## Comandos
 
 | Comando | O que faz |
 | --- | --- |
-| `make up` | Build + sobe todos os serviços |
-| `make down` | Para e remove os contêineres |
-| `make logs` / `make logs-worker` | Acompanha os logs |
-| `make migrate` | Aplica as migrações (`alembic upgrade head`) |
-| `make refresh` | Enfileira um job de scraping via API |
-| `make run-scraping` | Roda o scraping uma vez (nativo) |
-| `make scrape` | Roda o scraping uma vez (contêiner one-off) |
-| `make psql` | Abre um shell `psql` no banco |
+| `make up` | Sobe tudo (banco, cache, migrações, API, worker, frontend) |
+| `make scrape` | **Roda a coleta das três fontes agora**, num container descartável |
+| `make scrape-native` | Mesma coleta, na máquina em vez do container (exige `uv`) |
+| `make refresh` | Enfileira a coleta no worker sem bloquear o terminal (exige `ADMIN_API_KEY`) |
+| `make down` | Derruba tudo |
+| `make logs` / `logs-worker` / `logs-api` / `logs-front` | Acompanha os logs |
+| `make migrate` | Aplica as migrações |
+| `make psql` | Abre um shell no banco |
+| `make test` | Testes (não precisa de infraestrutura) |
+| `make test-integration` | Sobe um Postgres descartável e roda tudo |
 
-## Como Executar Localmente (sem Docker)
+O worker também executa a coleta por **cron**, sem intervenção.
 
-Requer **Python 3.14**, além de um Postgres e Redis acessíveis.
+---
 
-```bash
-# 1. Ambiente virtual
-python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
+## Configuração
 
-# 2. Dependências + navegador
-pip install -r app/requirements.txt
-playwright install firefox
+`app/.env` (veja `app/.env.example`):
 
-# 3. Postgres + Redis (via Docker, só a infra)
-docker compose up -d postgres redis migrate
-
-# 4. Variáveis de ambiente
-cd app && cp .env.example .env
-
-# 5. Rodar o scraping
-python -m modules.workers.run_job     # ou: make run-scraping (na raiz)
-
-# 6. Subir a API
-fastapi dev server/main.py            # a partir da pasta app/
-```
-
-## Variáveis de Ambiente
-
-| Variável | Descrição | Obrigatória |
+| Variável | Para quê | Obrigatória |
 | --- | --- | --- |
-| `DATABASE_URL` | Conexão Postgres (driver async `postgresql+psycopg://...`) | Sim |
-| `REDIS_URL` | URL de conexão com o Redis | Sim |
-| `S3_ENDPOINT` | Endpoint do provedor S3 | Sim |
-| `S3_REGION` | Região do bucket (padrão: `us-west-1`) | Não |
-| `S3_ACCESS_KEY` | Chave de acesso S3 | Sim |
-| `S3_SECRET_KEY` | Chave secreta S3 | Sim |
-| `S3_BUCKET` | Nome do bucket (padrão: `editais-bot-concurso`) | Não |
-| `CORS_URL` | Origem permitida no CORS da API | Não |
+| `DATABASE_URL` | Postgres, driver async `postgresql+psycopg://` | Sim (o Compose injeta) |
+| `REDIS_URL` | Cache e fila do worker | Sim (o Compose injeta) |
+| `CORS_URL` | Origens permitidas, separadas por vírgula | Sim em produção |
+| `ADMIN_API_KEY` | Protege `POST /api/contests/refresh` | Para usar a rota |
+| `INLABS_EMAIL` / `INLABS_PASSWORD` | Acesso ao DOU ([cadastro gratuito](https://inlabs.in.gov.br/acessar.php)) | Para coletar o DOU |
+| `SENTRY_DSN` | Rastreamento de erro | Não |
+| `S3_*` | Armazenamento de documentos | Só ao arquivar PDFs |
 
-### Postgres na Supabase (produção / CI)
+**Sem `CORS_URL` explícita** o padrão é `http://localhost:3000`. Origem coringa (`*`) desabilita credenciais automaticamente: `*` com `allow_credentials` faz o Starlette ecoar qualquer Origin, o que vira falha grave no dia em que houver login.
 
-Use a string do **Session pooler** (IPv4, porta 5432 — funciona no GitHub Actions e mantém os prepared statements do psycopg3/Alembic):
+**Sem `ADMIN_API_KEY`** a rota de refresh responde **503**, não 200. Ausência de configuração não pode significar rota aberta.
 
-```
-postgresql+psycopg://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require
-```
+**Sem as credenciais do INLABS** a coleta pula o DOU com um aviso e segue com as outras duas fontes.
 
-- O usuário é `postgres.<project-ref>` (não apenas `postgres`).
-- Mantenha o prefixo `postgresql+psycopg://` e `?sslmode=require`.
-- **Não** use o Transaction pooler (porta 6543) para migrações — o modo transaction quebra os prepared statements.
-- A senha do banco **não** é a do seu login (GitHub SSO); é definida na criação do projeto e pode ser redefinida em *Project Settings → Database*.
-
-## Migrações (Alembic)
-
-O schema é versionado com Alembic (não use `create_all` em produção).
+Diagnóstico do DOU:
 
 ```bash
-cd app
-alembic upgrade head                       # aplica todas as migrações
-alembic revision --autogenerate -m "msg"   # gera nova migração a partir dos modelos
+cd app && uv run python -m modules.workers.verificar_inlabs
 ```
 
-No Docker, o serviço `migrate` roda `alembic upgrade head` automaticamente antes da API/worker subirem.
+Faz login, baixa o pacote do dia e confere se o XML casa com o parser — apontando o campo exato a ajustar se a Imprensa Nacional mudar o formato.
+
+---
 
 ## API
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| `GET` | `/api/contests/` | Lista paginada de concursos (cache Redis → Postgres) |
-| `POST` | `/api/contests/refresh` | Enfileira um job de scraping no worker |
-| `GET` | `/` | Health check |
+| `GET` | `/api/contests/` | Lista com filtros (`uf`, `situacao`, `source`, `nivel`, `q`) e paginação no SQL |
+| `GET` | `/api/contests/{id}` | Detalhe do concurso com seus documentos |
+| `GET` | `/api/contests/filtros` | Valores presentes no banco, para a interface não oferecer filtro vazio |
+| `GET` | `/api/contests/resumo` | Contagens gerais |
+| `POST` | `/api/contests/refresh` | Enfileira a coleta (exige `X-API-Key`, com lock no Redis) |
+| `GET` | `/health` | Liveness |
+| `GET` | `/ready` | Readiness: toca Postgres e Redis, devolve **503** se algum falhar |
 
-## Scraping Automático (GitHub Actions)
+A busca textual é **insensível a acento**: `policia` encontra `Polícia`.
 
-O workflow `fetch_contests.yaml` roda um cron diário (11:00 UTC / 08:00 Brasília): instala as dependências, aplica as migrações (`alembic upgrade head`) e executa o scraper. Requer os **Secrets** no repositório:
+---
 
-| Secret | Descrição |
+## Como o dado é tratado
+
+**Nada é apagado.** Concurso vencido vira `situacao='encerrado'` com `archived_at`, e os documentos permanecem. O acervo histórico é o único ativo que não se compra retroativamente.
+
+**A identidade não depende do prazo.** O fingerprint é `sha256(órgão normalizado | link canônico)`. Prorrogar a inscrição — o evento mais comum do domínio — atualiza a linha existente em vez de criar uma duplicata.
+
+**Documentos são cumulativos.** `INSERT ... ON CONFLICT` em vez de reatribuir a coleção: uma coleta que volte vazia por erro de rede não pode zerar o acervo do concurso.
+
+**Cada ato é classificado** em abertura, retificação, convocação, resultado ou outro. Isso importa porque buscar "concurso público" em diário oficial traz sobretudo atos que *citam* concursos antigos — nomeações, homologações e convocações. Numa medição com 634 trechos municipais reais, apenas **1,3%** eram abertura.
+
+**Toda execução é registrada** em `scrape_runs`. O modo de falha dominante deste sistema não é exceção: é sucesso vazio — o site muda de layout, o job termina `OK` e grava zero. Só uma série histórica de volume detecta isso, e o alarme dispara quando a coleta cai mais de 40% da mediana de 7 dias.
+
+---
+
+## Desenvolvimento
+
+### Backend
+
+```bash
+cd app
+uv sync                                          # uv.lock é a fonte única
+uv run alembic upgrade head
+uv run fastapi dev server/main.py
+uv run pytest -q
+```
+
+### Frontend
+
+```bash
+cd frontend
+bun install
+API_URL=http://localhost:8000 bun run dev
+```
+
+O `frontend/AGENTS.md` avisa que este Next tem breaking changes relevantes — `params` e `searchParams` são **Promises** e `fetch` **não é cacheado por padrão**. Os docs da versão instalada ficam em `frontend/node_modules/next/dist/docs/`.
+
+### Migrações
+
+```bash
+cd app
+uv run alembic upgrade head
+uv run alembic revision --autogenerate -m "mensagem"
+```
+
+Em CI, defina `ALEMBIC_REQUIRE_EXPLICIT_URL=true` para que uma `DATABASE_URL` ausente falhe cedo com mensagem clara, em vez de cair no default local.
+
+---
+
+## Documentação
+
+| | |
 | --- | --- |
-| `DATABASE_URL` | Conexão Postgres (Session pooler da Supabase — IPv4) |
-| `REDIS_URL` | URL de conexão com o Redis na nuvem |
-| `S3_ENDPOINT` | Endpoint do provedor S3 |
-| `S3_REGION` | Região do bucket S3 |
-| `S3_ACCESS_KEY` | Chave de acesso S3 |
-| `S3_SECRET_KEY` | Chave secreta S3 |
+| [docs/01](docs/01-arquitetura-atual.md) | Arquitetura, fluxos e modelo de dados, com diagramas |
+| [docs/02](docs/02-arquitetura-alvo.md) | Para onde o sistema vai |
+| [docs/03](docs/03-pontos-de-melhoria.md) | Auditoria do código, por gravidade |
+| [docs/04](docs/04-roadmap.md) | Fases, custos e o que **não** construir |
+| [docs/05](docs/05-fase-0-executada.md) | O que já foi corrigido e como foi verificado |
+
+---
+
+## Aviso
+
+Os dados são **informativos** e coletados automaticamente. Confirme sempre no edital oficial antes de tomar qualquer decisão. Dados de diários municipais vêm do [Querido Diário](https://queridodiario.ok.org.br) / Open Knowledge Brasil, sob licença CC-BY.
