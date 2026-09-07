@@ -70,6 +70,11 @@ TERMO_PADRAO = '"concurso público"'
 OFFSET_MAXIMO = 10_000
 PAGE_SIZE = 100
 
+PAUSA_ENTRE_PAGINAS = 1.0
+
+BACKOFF_SOBRECARGA = (5, 15, 30)
+STATUS_SOBRECARGA = frozenset({429, 502, 503, 504})
+
 REGRAS_TIPO = (
     (TIPO_RETIFICACAO, r"retifica|prorroga|altera[çc][ãa]o do edital|adiamento"),
     (TIPO_RESULTADO, r"homologa|resultado|classifica|gabarito|nota de corte"),
@@ -160,11 +165,21 @@ class QueridoDiarioAdapter:
         )
 
     async def _buscar_tudo(self, desde: date, ate: date) -> List[Dict]:
-        """Pagina os resultados respeitando o teto de offset da API."""
+        """Pagina os resultados respeitando o teto de offset e o ritmo da API.
+
+        Ha uma pausa entre paginas de proposito: disparar sete requisicoes em
+        rajada contra uma API publica e gratuita e o caminho mais curto para
+        tomar 503 -- e para atrapalhar todo mundo que depende dela.
+        """
         diarios: List[Dict] = []
 
         async with self._sessao() as client:
-            primeira = await self._buscar_pagina(client, desde, ate, offset=0)
+            try:
+                primeira = await self._buscar_pagina(client, desde, ate, offset=0)
+            except Exception as e:
+                logger.error("Querido Diario indisponivel na primeira pagina: %s", e)
+                return []
+
             total = primeira.get("total_gazettes") or 0
             diarios.extend(primeira.get("gazettes") or [])
 
@@ -179,6 +194,7 @@ class QueridoDiarioAdapter:
             offsets = list(range(self.page_size, alcancavel, self.page_size))[: self.max_paginas - 1]
 
             for offset in offsets:
+                await asyncio.sleep(PAUSA_ENTRE_PAGINAS)
                 try:
                     pagina = await self._buscar_pagina(client, desde, ate, offset)
                 except Exception as e:
@@ -215,7 +231,13 @@ class QueridoDiarioAdapter:
         return resposta.json()
 
     async def _get(self, client: httpx.AsyncClient, url: str, params: Optional[Dict] = None):
-        """GET com retry e backoff exponencial."""
+        """GET com retry, recuando de verdade quando a API sinaliza sobrecarga.
+
+        Esta e uma API publica e gratuita mantida por uma organizacao sem fins
+        lucrativos. 429 e 5xx significam "vá mais devagar", nao "tente de novo
+        rapido": insistir com backoff de 1s piora a situacao de quem serve e
+        derruba a coleta de todo mundo.
+        """
         ultima: Optional[Exception] = None
 
         for tentativa in range(1, self.max_retries + 1):
@@ -223,17 +245,37 @@ class QueridoDiarioAdapter:
                 resposta = await client.get(url, params=params)
                 resposta.raise_for_status()
                 return resposta
+            except httpx.HTTPStatusError as e:
+                ultima = e
+                sobrecarga = e.response.status_code in STATUS_SOBRECARGA
+                espera = self._espera(tentativa, sobrecarga)
+                if espera is None:
+                    break
+                logger.warning(
+                    "Querido Diario respondeu %s (tentativa %d/%d). Aguardando %ds.",
+                    e.response.status_code, tentativa, self.max_retries, espera,
+                )
+                await asyncio.sleep(espera)
             except Exception as e:
                 ultima = e
-                if tentativa < self.max_retries:
-                    espera = 2 ** (tentativa - 1)
-                    logger.warning(
-                        "Querido Diario %s falhou (tentativa %d/%d): %s. Retentando em %ds",
-                        url, tentativa, self.max_retries, e, espera,
-                    )
-                    await asyncio.sleep(espera)
+                espera = self._espera(tentativa, sobrecarga=False)
+                if espera is None:
+                    break
+                logger.warning(
+                    "Querido Diario %s falhou (tentativa %d/%d): %s. Retentando em %ds",
+                    url, tentativa, self.max_retries, e, espera,
+                )
+                await asyncio.sleep(espera)
 
         raise ultima
+
+    def _espera(self, tentativa: int, sobrecarga: bool) -> Optional[float]:
+        """Segundos ate a proxima tentativa, ou None quando nao ha mais."""
+        if tentativa >= self.max_retries:
+            return None
+        if sobrecarga:
+            return BACKOFF_SOBRECARGA[min(tentativa - 1, len(BACKOFF_SOBRECARGA) - 1)]
+        return 2 ** (tentativa - 1)
 
 
 def classificar_tipo(trecho: str) -> str:

@@ -298,3 +298,68 @@ def test_adapter_esta_registrado():
 
     assert "querido_diario" in SOURCES
     assert isinstance(get_adapter("querido_diario"), QueridoDiarioAdapter)
+
+
+class TestEducacaoComAFonte:
+    """Trava o comportamento de cliente educado com uma API publica e gratuita.
+
+    Sete requisicoes em rajada renderam 503 na API real durante o desenvolvimento.
+    A correcao nao e so tecnica: e nao atrapalhar quem serve o dado de graca.
+    """
+
+    @pytest.mark.parametrize("status", [429, 502, 503, 504])
+    def test_sobrecarga_espera_muito_mais_que_erro_comum(self, status):
+        """429 e 5xx significam 'vá mais devagar', nao 'tente de novo rapido'."""
+        adapter = QueridoDiarioAdapter(max_retries=3)
+
+        espera_sobrecarga = adapter._espera(tentativa=1, sobrecarga=True)
+        espera_comum = adapter._espera(tentativa=1, sobrecarga=False)
+
+        assert espera_sobrecarga is not None
+        assert espera_comum is not None
+        assert espera_sobrecarga >= espera_comum * 4
+
+    def test_backoff_de_sobrecarga_cresce(self):
+        adapter = QueridoDiarioAdapter(max_retries=4)
+        esperas = [adapter._espera(t, sobrecarga=True) for t in (1, 2, 3)]
+
+        assert esperas == sorted(esperas)
+        assert esperas[0] < esperas[-1]
+
+    def test_ultima_tentativa_nao_espera(self):
+        adapter = QueridoDiarioAdapter(max_retries=3)
+        assert adapter._espera(tentativa=3, sobrecarga=True) is None
+
+    @pytest.mark.asyncio
+    async def test_primeira_pagina_indisponivel_devolve_vazio_sem_estourar(self, monkeypatch):
+        """Antes, falha na pagina 0 propagava e derrubava a fonte inteira."""
+        adapter = QueridoDiarioAdapter()
+
+        async def fake_pagina(self, client, desde, ate, offset):
+            raise RuntimeError("503 Service Unavailable")
+
+        monkeypatch.setattr(QueridoDiarioAdapter, "_buscar_pagina", fake_pagina)
+
+        assert await adapter.discover(date(2026, 8, 30)) == []
+
+    @pytest.mark.asyncio
+    async def test_ha_pausa_entre_paginas(self, monkeypatch, resposta):
+        """Sem pausa, a paginacao vira rajada contra a API."""
+        from modules.sources import querido_diario as qd
+
+        adapter = QueridoDiarioAdapter(page_size=10, max_paginas=4)
+        pausas = []
+
+        async def fake_sleep(segundos):
+            pausas.append(segundos)
+
+        async def fake_pagina(self, client, desde, ate, offset):
+            return {"total_gazettes": 40, "gazettes": resposta["gazettes"][:1]}
+
+        monkeypatch.setattr(qd.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(QueridoDiarioAdapter, "_buscar_pagina", fake_pagina)
+
+        await adapter.discover(date(2026, 8, 30))
+
+        assert len(pausas) >= 3
+        assert all(p >= 1.0 for p in pausas)
