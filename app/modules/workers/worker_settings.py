@@ -7,27 +7,33 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from arq import cron
 
 from infra.arq_client import redis_settings
-from modules.workers.pipeline import run_scraping
+from modules.config.config import setting
+from modules.workers.discovery import run_discovery
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 
-async def scrape_contests(ctx: dict) -> int:
-    """arq task: run the full scraping pipeline. Also triggered on demand via the API."""
-    logger.info("Starting scrape_contests (job %s)", ctx.get("job_id"))
-    count = await run_scraping()
-    logger.info("scrape_contests done: %d contests", count)
-    return count
+async def discover_contests(ctx: dict) -> dict:
+    """arq task: descoberta multi-fonte (Querido Diario e, com credencial, INLABS)."""
+    logger.info("Starting discover_contests (job %s)", ctx.get("job_id"))
+    resultado = await run_discovery()
+    logger.info("discover_contests done: %s", resultado)
+    return resultado
 
 
 class WorkerSettings:
-    """arq worker entrypoint: `arq modules.workers.worker_settings.WorkerSettings`."""
+    """arq worker entrypoint: `arq modules.workers.worker_settings.WorkerSettings`.
 
-    functions = [scrape_contests]
+    O cron do arq NAO aceita timezone: ele usa o fuso do processo. Por isso o
+    compose define TZ=America/Sao_Paulo nos servicos -- assim SCRAPE_HORA=8
+    significa 8h de Brasilia, e nao 8h UTC (que seriam 5h da manha aqui).
+    """
+
+    functions = [discover_contests]
     redis_settings = redis_settings
     cron_jobs = [
-        cron(scrape_contests, hour={0, 6, 12, 18}, minute=0),
+        cron(discover_contests, hour={setting.scrape_hora}, minute=0),
     ]
     max_jobs = 1          
     job_timeout = 60 * 30 

@@ -12,21 +12,31 @@ load_dotenv()
 
 from infra.db import Base, DATABASE_URL
 
-# Fail fast with a readable message when the DATABASE_URL secret is missing.
-# An unset GitHub secret is passed as "", so the config falls back to the
-# localhost default -- which never exists on a CI runner.
-if "localhost" in DATABASE_URL or "127.0.0.1" in DATABASE_URL:
+def _exigir_url_explicita() -> None:
+    """Falha cedo quando DATABASE_URL nao foi definida no ambiente.
+
+    Secret nao configurado no GitHub Actions chega como "", e a configuracao
+    cai no default local -- que nunca existe num runner de CI. A checagem e
+    pela presenca da variavel, nao por casar "localhost" no texto, que barrava
+    tambem o uso legitimo em desenvolvimento.
+    """
+    if os.getenv("DATABASE_URL", "").strip():
+        return
+
     raise SystemExit(
-        "DATABASE_URL is not set (fell back to localhost). "
-        "Set the DATABASE_URL secret in the workflow to your Supabase "
-        "Session pooler URL: "
-        "postgresql+psycopg://postgres.<ref>:<password>@aws-...pooler.supabase.com:5432/postgres?sslmode=require"
+        "DATABASE_URL nao esta definida. Em CI, configure o secret DATABASE_URL "
+        "com a URL do Session pooler do Supabase: "
+        "postgresql+psycopg://postgres.<ref>:<senha>@aws-...pooler.supabase.com:5432/postgres?sslmode=require"
     )
 
-# Show the sanitized target so misconfig is obvious in the CI log.
+
+if os.getenv("ALEMBIC_REQUIRE_EXPLICIT_URL", "").lower() in ("1", "true", "yes"):
+    _exigir_url_explicita()
+
 from sqlalchemy.engine import make_url
+
 _safe_url = make_url(DATABASE_URL).render_as_string(hide_password=True)
-print(f"[alembic] connecting to: {_safe_url}")
+print(f"[alembic] conectando em: {_safe_url}")
 
 config = context.config
 config.set_main_option("sqlalchemy.url", DATABASE_URL)

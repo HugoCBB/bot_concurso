@@ -9,7 +9,6 @@ dependencies = [
     "fastapi[standard]>=0.139.2",
     "fastapi-pagination>=0.15.15",
     "httpx>=0.28.1",
-    "playwright>=1.61.0",
     "pydantic-settings>=2.14.2",
     "python-dotenv>=1.2.2",
     "python-slugify>=8.0.4",
@@ -19,4 +18,21 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "alembic>=1.13.0",
     "arq>=0.28.0",
+    "sentry-sdk>=2.53.0",
+    "selectolax>=0.4.11",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "live: bate na fonte real; roda separado do CI de pull request (pytest -m live)",
 ]

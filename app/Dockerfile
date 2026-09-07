@@ -1,12 +1,19 @@
 FROM python:3.14-slim AS builder
 
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
 WORKDIR /app
 
-COPY requirements.txt .
+# uv.lock e a UNICA fonte de verdade das dependencias. Antes havia tambem um
+# requirements.txt, e foi a deriva entre os dois que derrubou o worker quando
+# selectolax entrou pelo uv e nao chegou ao requirements.
+COPY pyproject.toml uv.lock ./
 
-RUN python -m venv /opt/venv && \
-    /opt/venv/bin/pip install --no-cache-dir --upgrade pip && \
-    /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+RUN uv sync --frozen --no-dev --no-install-project
 
 
 FROM python:3.14-slim
@@ -16,10 +23,11 @@ COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY . .
 
-ENV PATH="/opt/venv/bin:$PATH"
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1
 
-# Playwright browser + OS deps (needed by the scraping worker)
-RUN playwright install --with-deps firefox
+RUN useradd --create-home --uid 1000 app && chown -R app:app /app
+USER app
 
 EXPOSE 8000
 
