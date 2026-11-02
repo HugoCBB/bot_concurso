@@ -1,6 +1,8 @@
 FROM python:3.14-slim AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+# Versao fixa: `latest` muda a cada release e obriga a baixar a imagem de novo
+# a cada build, quebrando o build reproduzivel. Atualize de proposito.
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /bin/uv
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \

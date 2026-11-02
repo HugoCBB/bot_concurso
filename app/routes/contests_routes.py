@@ -1,7 +1,8 @@
-import secrets
-from typing import Optional
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from .middleware.contests_middleware import require_admin
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from infra.arq_client import get_arq_pool
 from infra.redis_client import get_redis
@@ -12,6 +13,7 @@ from modules.schemas.contest import (
     FiltrosDisponiveis,
     PaginaContests,
     Resumo,
+    PaginaContestsRequest
 )
 
 route = APIRouter()
@@ -19,44 +21,21 @@ route = APIRouter()
 SCRAPE_LOCK_KEY = "lock:discovery"
 
 
-async def require_admin(x_api_key: str = Header(default="")) -> None:
-    """Protege as rotas administrativas.
-
-    Sem ADMIN_API_KEY configurada a rota fica indisponivel em vez de aberta:
-    antes, qualquer um na internet enfileirava jobs longos de coleta, e com
-    max_jobs=1 bastava um script para entupir a fila e travar a atualizacao.
-    """
-    if not setting.admin_api_key:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="ADMIN_API_KEY nao configurada.",
-        )
-
-    if not secrets.compare_digest(x_api_key, setting.admin_api_key):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Chave invalida.")
-
 
 @route.get("/", response_model=PaginaContests)
 async def listar_contests(
-    uf: Optional[str] = Query(None, min_length=2, max_length=2, description="Sigla do estado"),
-    situacao: Optional[str] = Query(None, description="aberto, encerrado, suspenso, a_definir"),
-    source: Optional[str] = Query(None, description="pci, querido_diario, dou"),
-    nivel: Optional[str] = Query(None, description="Escolaridade exigida"),
-    q: Optional[str] = Query(None, min_length=2, description="Busca em orgao, cargo e info"),
-    incluir_arquivados: bool = Query(False),
-    page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=100),
+    req: Annotated[PaginaContestsRequest, Query()]
 ):
     """Lista concursos com filtro e paginacao feitos no banco."""
     return await repo.buscar_contests(
-        uf=uf,
-        situacao=situacao,
-        source=source,
-        nivel=nivel,
-        q=q,
-        incluir_arquivados=incluir_arquivados,
-        page=page,
-        size=size,
+        uf=req.uf,
+        situacao=req.situacao,
+        source=req.source,
+        nivel=req.nivel,
+        q=req.q,
+        incluir_arquivados=req.incluir_arquivados,
+        page=req.page,
+        size=req.size,
     )
 
 

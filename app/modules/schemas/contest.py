@@ -63,6 +63,15 @@ class PaginaContests(BaseModel):
     size: int
     pages: int
 
+class PaginaContestsRequest(BaseModel):
+    uf: Optional[str] = Field(None, min_length=2, max_length=2, description="Sigla do estado")
+    situacao: Optional[str] = Field(None, description="aberto, encerrado, suspenso, a_definir")
+    source: Optional[str] = Field(None, description="pci, querido_diario, dou")
+    nivel: Optional[str] = Field(None, description="Escolaridade exigida")
+    q: Optional[str] = Field(None, min_length=2, description="Busca em orgao, cargo e info")
+    incluir_arquivados: bool = Field(False)
+    page: int = Field(1, ge=1)
+    size: int = Field(20, ge=1, le=100)
 
 class FiltrosDisponiveis(BaseModel):
     """Valores que existem no banco, para o frontend montar os filtros.
